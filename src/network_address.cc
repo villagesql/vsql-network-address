@@ -403,17 +403,33 @@ bool encode_cidr_impl(unsigned char *buffer, size_t buffer_size, const char *fro
   return MarkInvalid(length); // Invalid address format
 }
 
+// The value's length picks the layout: encode_cidr and encode_inet write
+// exactly sizeof(IPv4Network) or sizeof(IPv6Network) bytes, and the server
+// hands that length back (cmp_cidr and hash_cidr rely on it too). The family
+// byte is only a check. Testing buffer[5] alone is wrong: in an IPv6 value it
+// is the sixth address byte, so 2001:db8:2::1 would pass as IPv4.
+static inline uint8_t get_address_family(const unsigned char *buffer,
+                                         size_t buffer_size) {
+  if (buffer == nullptr) {
+    return 0;
+  }
+  if (buffer_size == sizeof(IPv4Network) && buffer[5] == AF_INET_VAL) {
+    return AF_INET_VAL;
+  }
+  if (buffer_size == sizeof(IPv6Network) && buffer[17] == AF_INET6_VAL) {
+    return AF_INET6_VAL;
+  }
+  return 0;
+}
+
 bool decode_cidr(const unsigned char *buffer, size_t buffer_size, char *to, size_t to_size, size_t *to_length) {
   if (buffer_size < sizeof(IPv4Network) || nullptr == buffer || nullptr == to) {
     return true;
   }
 
-  // Check family to determine which structure to use
-  // For IPv4: family is at byte 5 (4 bytes address + 1 byte netmask)
-  // For IPv6: family is at byte 17 (16 bytes address + 1 byte netmask)
-  uint8_t family = buffer[5]; // Try IPv4 first
+  uint8_t family = get_address_family(buffer, buffer_size);
 
-  if (family == AF_INET_VAL && buffer_size >= sizeof(IPv4Network)) {
+  if (family == AF_INET_VAL) {
     IPv4Network net;
     memcpy(&net, buffer, sizeof(IPv4Network));
 
@@ -426,22 +442,18 @@ bool decode_cidr(const unsigned char *buffer, size_t buffer_size, char *to, size
     *to_length = len;
     return false;
 
-  } else if (buffer_size >= sizeof(IPv6Network)) {
-    // Check if it's IPv6
-    uint8_t ipv6_family = buffer[17]; // Family byte for IPv6
-    if (ipv6_family == AF_INET6_VAL) {
-      IPv6Network net;
-      memcpy(&net, buffer, sizeof(IPv6Network));
+  } else if (family == AF_INET6_VAL) {
+    IPv6Network net;
+    memcpy(&net, buffer, sizeof(IPv6Network));
 
-      char addr_str[kMaxIPv6String];
-      format_ipv6_address(net.address, addr_str, sizeof(addr_str));
+    char addr_str[kMaxIPv6String];
+    format_ipv6_address(net.address, addr_str, sizeof(addr_str));
 
-      int len = snprintf(to, to_size, "%s/%u", addr_str,
-                         (unsigned int)net.netmask);
-      if (len < 0 || static_cast<size_t>(len) >= to_size) return true;
-      *to_length = len;
-      return false;
-    }
+    int len = snprintf(to, to_size, "%s/%u", addr_str,
+                       (unsigned int)net.netmask);
+    if (len < 0 || static_cast<size_t>(len) >= to_size) return true;
+    *to_length = len;
+    return false;
   }
 
   return true; // Unknown family
@@ -523,10 +535,9 @@ bool decode_inet(const unsigned char *buffer, size_t buffer_size, char *to, size
     return true;
   }
 
-  // Check family to determine which structure to use
-  uint8_t family = buffer[5]; // Try IPv4 first
+  uint8_t family = get_address_family(buffer, buffer_size);
 
-  if (family == AF_INET_VAL && buffer_size >= sizeof(IPv4Network)) {
+  if (family == AF_INET_VAL) {
     IPv4Network net;
     memcpy(&net, buffer, sizeof(IPv4Network));
 
@@ -546,29 +557,25 @@ bool decode_inet(const unsigned char *buffer, size_t buffer_size, char *to, size
     *to_length = len;
     return false;
 
-  } else if (buffer_size >= sizeof(IPv6Network)) {
-    // Check if it's IPv6
-    uint8_t ipv6_family = buffer[17]; // Family byte for IPv6
-    if (ipv6_family == AF_INET6_VAL) {
-      IPv6Network net;
-      memcpy(&net, buffer, sizeof(IPv6Network));
+  } else if (family == AF_INET6_VAL) {
+    IPv6Network net;
+    memcpy(&net, buffer, sizeof(IPv6Network));
 
-      char addr_str[kMaxIPv6String];
-      format_ipv6_address(net.address, addr_str, sizeof(addr_str));
+    char addr_str[kMaxIPv6String];
+    format_ipv6_address(net.address, addr_str, sizeof(addr_str));
 
-      int len;
-      if (net.netmask == IPV6_MAX_PREFIXLEN) {
-        // Don't show /128 for host addresses
-        len = snprintf(to, to_size, "%s", addr_str);
-      } else {
-        len = snprintf(to, to_size, "%s/%u", addr_str,
-                       (unsigned int)net.netmask);
-      }
-
-      if (len < 0 || static_cast<size_t>(len) >= to_size) return true;
-      *to_length = len;
-      return false;
+    int len;
+    if (net.netmask == IPV6_MAX_PREFIXLEN) {
+      // Don't show /128 for host addresses
+      len = snprintf(to, to_size, "%s", addr_str);
+    } else {
+      len = snprintf(to, to_size, "%s/%u", addr_str,
+                     (unsigned int)net.netmask);
     }
+
+    if (len < 0 || static_cast<size_t>(len) >= to_size) return true;
+    *to_length = len;
+    return false;
   }
 
   return true; // Unknown family
@@ -868,30 +875,6 @@ void prefix_to_hostmask_ipv6(uint8_t prefix_len, uint8_t *hostmask) {
 // ============================================================================
 // Simple Extractors
 // ============================================================================
-
-// Helper to get family from buffer
-static inline uint8_t get_address_family(const unsigned char *buffer,
-                                         size_t buffer_size) {
-  if (buffer == nullptr || buffer_size < sizeof(IPv4Network)) {
-    return 0;
-  }
-
-  // Try IPv4 first (family at offset 5)
-  uint8_t family = buffer[5];
-  if (family == AF_INET_VAL) {
-    return AF_INET_VAL;
-  }
-
-  // Try IPv6 (family at offset 17)
-  if (buffer_size >= sizeof(IPv6Network)) {
-    family = buffer[17];
-    if (family == AF_INET6_VAL) {
-      return AF_INET6_VAL;
-    }
-  }
-
-  return 0; // Unknown
-}
 
 // family(inet) → int
 // Extract family of address; 4 for IPv4, 6 for IPv6

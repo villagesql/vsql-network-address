@@ -1,0 +1,154 @@
+INSTALL EXTENSION vsql_network_address;
+# IPv6 values whose sixth address byte is 0x02 (the IPv4 family value)
+SELECT inet_to_string(inet_from_string('2001:db8:2::1')) AS v,
+inet_family(inet_from_string('2001:db8:2::1')) AS fam;
+v	fam
+2001:0db8:0002:0000:0000:0000:0000:0001	6
+SELECT inet_to_string(inet_from_string('2001:db8:102::1')) AS v,
+inet_family(inet_from_string('2001:db8:102::1')) AS fam;
+v	fam
+2001:0db8:0102:0000:0000:0000:0000:0001	6
+SELECT inet_to_string(inet_from_string('2001:db8:ff02::1/64')) AS v,
+inet_masklen(inet_from_string('2001:db8:ff02::1/64')) AS len;
+v	len
+2001:0db8:ff02:0000:0000:0000:0000:0001/64	64
+SELECT cidr_to_string(cidr_from_string('2001:db8:2::/48')) AS v,
+cidr_compare(cidr_from_string('2001:db8:2::/48'), cidr_from_string('2001:db8:1::/48')) AS cmp;
+v	cmp
+2001:0db8:0002:0000:0000:0000:0000:0000/48	1
+SELECT cidr_to_string(cidr_from_string('0:0:2::/48')) AS v;
+v
+0000:0000:0002:0000:0000:0000:0000:0000/48
+# IPv6 values whose sixth address byte is 0x0A (the IPv6 family value)
+SELECT inet_to_string(inet_from_string('2001:db8:a::1')) AS v,
+inet_family(inet_from_string('2001:db8:a::1')) AS fam;
+v	fam
+2001:0db8:000a:0000:0000:0000:0000:0001	6
+SELECT cidr_to_string(cidr_from_string('2001:db8:a::/48')) AS v;
+v
+2001:0db8:000a:0000:0000:0000:0000:0000/48
+# IPv6 values with 0x02 and 0x0A in the last address bytes
+SELECT inet_to_string(inet_from_string('::a02')) AS v,
+inet_family(inet_from_string('::a02')) AS fam;
+v	fam
+0000:0000:0000:0000:0000:0000:0000:0a02	6
+SELECT inet_to_string(inet_from_string('::2:a:2:a')) AS v;
+v
+0000:0000:0000:0000:0002:000a:0002:000a
+# IPv6 functions on a value whose sixth byte is 0x02
+SELECT inet_to_string(inet_netmask(inet_from_string('2001:db8:2::1/64'))) AS netmask,
+inet_to_string(inet_hostmask(inet_from_string('2001:db8:2::1/64'))) AS hostmask;
+netmask	hostmask
+ffff:ffff:ffff:ffff:0000:0000:0000:0000	0000:0000:0000:0000:ffff:ffff:ffff:ffff
+SELECT inet_to_string(inet_broadcast(inet_from_string('2001:db8:2::1/64'))) AS broadcast,
+cidr_to_string(inet_network(inet_from_string('2001:db8:2::1/64'))) AS network;
+broadcast	network
+2001:0db8:0002:0000:ffff:ffff:ffff:ffff/64	2001:0db8:0002:0000:0000:0000:0000:0000/64
+SELECT inet_host(inet_from_string('2001:db8:2::1/64')) AS host,
+inet_text(inet_from_string('2001:db8:2::1/64')) AS txt,
+inet_abbrev(inet_from_string('2001:db8:2::1/64')) AS abbrev;
+host	txt	abbrev
+2001:0db8:0002:0000:0000:0000:0000:0001	2001:0db8:0002:0000:0000:0000:0000:0001/64	2001:0db8:0002:0000:0000:0000:0000:0001/64
+SELECT inet_to_string(inet_set_masklen(inet_from_string('2001:db8:2::1'), 64)) AS v,
+cidr_to_string(cidr_set_masklen(cidr_from_string('2001:db8:2::/48'), 32)) AS c;
+v	c
+2001:0db8:0002:0000:0000:0000:0000:0001/64	2001:0db8:0000:0000:0000:0000:0000:0000/32
+SELECT cidr_abbrev(cidr_from_string('2001:db8:2::/48')) AS abbrev;
+abbrev
+2001:0db8:0002:0000:0000:0000:0000:0000/48
+# IPv4 with every netmask still decodes as IPv4
+CREATE TABLE masks (m INT PRIMARY KEY);
+INSERT INTO masks VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),
+(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),
+(28),(29),(30),(31),(32);
+SELECT COUNT(*) AS ipv4_inet_ok FROM masks
+WHERE inet_family(inet_from_string(CONCAT('10.2.10.2/', m))) = 4
+AND inet_masklen(inet_from_string(CONCAT('10.2.10.2/', m))) = m;
+ipv4_inet_ok
+33
+SELECT COUNT(*) AS ipv4_cidr_ok FROM masks
+WHERE cidr_to_string(cidr_from_string(CONCAT('0.0.0.0/', m))) = CONCAT('0.0.0.0/', m);
+ipv4_cidr_ok
+33
+# IPv6 with every netmask from 0 to 128 keeps its family
+CREATE TABLE masks6 (m INT PRIMARY KEY);
+INSERT INTO masks6 SELECT m FROM masks;
+INSERT INTO masks6 SELECT m + 33 FROM masks;
+INSERT INTO masks6 SELECT m + 66 FROM masks;
+INSERT INTO masks6 SELECT m + 99 FROM masks WHERE m + 99 <= 128;
+SELECT COUNT(*) AS ipv6_mask_count FROM masks6;
+ipv6_mask_count
+129
+SELECT COUNT(*) AS ipv6_inet_ok FROM masks6
+WHERE inet_family(inet_from_string(CONCAT('2001:db8:2::1/', m))) = 6
+AND inet_masklen(inet_from_string(CONCAT('2001:db8:2::1/', m))) = m;
+ipv6_inet_ok
+129
+DROP TABLE masks, masks6;
+# Containment across both families
+SELECT inet_contains(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8:2::1')) AS a,
+inet_contained_by(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8::/32')) AS b,
+inet_contains_or_equals(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8:2::/48')) AS c,
+inet_contained_by_or_equals(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8:2::/48')) AS d,
+inet_overlaps(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8::/32')) AS e;
+a	b	c	d	e
+1	1	1	1	1
+SELECT inet_contains(inet_from_string('184.13.1.32/27'), inet_from_string('2001:db8:2::1')) AS v4_contains_v6,
+inet_overlaps(inet_from_string('0.0.0.0/0'), inet_from_string('2001:db8:2::/48')) AS v4_overlaps_v6;
+v4_contains_v6	v4_overlaps_v6
+0	0
+# Stored values, comparison, GROUP BY, DISTINCT and an index
+CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT,
+ip INET,
+net CIDR,
+KEY ip_idx (ip));
+INSERT INTO t (ip, net) VALUES
+('2001:db8:2::1', '2001:db8:2::/48'),
+('2001:db8:2::1', '2001:db8:2::/48'),
+('2001:db8:a::1', '2001:db8:a::/48'),
+('2001:db8:1::1', '2001:db8:1::/48'),
+('184.13.1.32', '184.13.1.32/27'),
+('10.0.0.1/8', '10.0.0.0/8');
+SELECT id, ip, net, inet_family(ip) AS fam FROM t ORDER BY id;
+id	ip	net	fam
+1	2001:0db8:0002:0000:0000:0000:0000:0001	2001:0db8:0002:0000:0000:0000:0000:0000/48	6
+2	2001:0db8:0002:0000:0000:0000:0000:0001	2001:0db8:0002:0000:0000:0000:0000:0000/48	6
+3	2001:0db8:000a:0000:0000:0000:0000:0001	2001:0db8:000a:0000:0000:0000:0000:0000/48	6
+4	2001:0db8:0001:0000:0000:0000:0000:0001	2001:0db8:0001:0000:0000:0000:0000:0000/48	6
+5	184.13.1.32	184.13.1.32/27	4
+6	10.0.0.1/8	10.0.0.0/8	4
+SELECT ip FROM t ORDER BY ip, id;
+ip
+10.0.0.1/8
+184.13.1.32
+2001:0db8:0001:0000:0000:0000:0000:0001
+2001:0db8:0002:0000:0000:0000:0000:0001
+2001:0db8:0002:0000:0000:0000:0000:0001
+2001:0db8:000a:0000:0000:0000:0000:0001
+SELECT ip, COUNT(*) AS n FROM t GROUP BY ip ORDER BY ip;
+ip	n
+10.0.0.1/8	1
+184.13.1.32	1
+2001:0db8:0001:0000:0000:0000:0000:0001	1
+2001:0db8:0002:0000:0000:0000:0000:0001	2
+2001:0db8:000a:0000:0000:0000:0000:0001	1
+SELECT DISTINCT net FROM t ORDER BY net;
+net
+10.0.0.0/8
+184.13.1.32/27
+2001:0db8:0001:0000:0000:0000:0000:0000/48
+2001:0db8:0002:0000:0000:0000:0000:0000/48
+2001:0db8:000a:0000:0000:0000:0000:0000/48
+SELECT id FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('2001:db8:2::1') ORDER BY id;
+id
+1
+2
+SELECT id FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('184.13.1.32') ORDER BY id;
+id
+5
+SELECT inet_compare(inet_from_string('184.13.1.32'), inet_from_string('2001:db8:2::1')) AS v4_vs_v6,
+inet_compare(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8:1::1')) AS v6_vs_v6;
+v4_vs_v6	v6_vs_v6
+-1	1
+DROP TABLE t;
+UNINSTALL EXTENSION vsql_network_address;
