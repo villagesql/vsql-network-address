@@ -1,0 +1,108 @@
+# Setup: Copy VEB to veb_dir if VSQL_NETWORK_ADDRESS_VEB is set, then install extension
+--let $veb_dest = `SELECT CONCAT(@@veb_dir, '/vsql_network_address.veb')`
+if ($VSQL_NETWORK_ADDRESS_VEB) {
+  --error 0,1
+  --remove_file $veb_dest
+  --copy_file $VSQL_NETWORK_ADDRESS_VEB $veb_dest
+}
+INSTALL EXTENSION vsql_network_address;
+
+########################################################################
+#
+# Test: network_address_family
+# Purpose: IPv4 and IPv6 values keep their family whatever their address
+#          bytes hold. The IPv4 layout puts the family byte at offset 5,
+#          where an IPv6 value holds its sixth address byte, so IPv6
+#          addresses with 0x02 or 0x0A there must still decode as IPv6.
+# User Type: Database User (storing mixed IPv4 and IPv6 addresses)
+#
+########################################################################
+
+--echo # IPv6 values whose sixth address byte is 0x02 (the IPv4 family value)
+SELECT inet_to_string(inet_from_string('2001:db8:2::1')) AS v,
+       inet_family(inet_from_string('2001:db8:2::1')) AS fam;
+SELECT inet_to_string(inet_from_string('2001:db8:102::1')) AS v,
+       inet_family(inet_from_string('2001:db8:102::1')) AS fam;
+SELECT inet_to_string(inet_from_string('2001:db8:ff02::1/64')) AS v,
+       inet_masklen(inet_from_string('2001:db8:ff02::1/64')) AS len;
+SELECT cidr_to_string(cidr_from_string('2001:db8:2::/48')) AS v,
+       cidr_compare(cidr_from_string('2001:db8:2::/48'), cidr_from_string('2001:db8:1::/48')) AS cmp;
+SELECT cidr_to_string(cidr_from_string('0:0:2::/48')) AS v;
+
+--echo # IPv6 values whose sixth address byte is 0x0A (the IPv6 family value)
+SELECT inet_to_string(inet_from_string('2001:db8:a::1')) AS v,
+       inet_family(inet_from_string('2001:db8:a::1')) AS fam;
+SELECT cidr_to_string(cidr_from_string('2001:db8:a::/48')) AS v;
+
+--echo # IPv6 values with 0x02 and 0x0A in the last address bytes
+SELECT inet_to_string(inet_from_string('::a02')) AS v,
+       inet_family(inet_from_string('::a02')) AS fam;
+SELECT inet_to_string(inet_from_string('::2:a:2:a')) AS v;
+
+--echo # IPv6 functions on a value whose sixth byte is 0x02
+SELECT inet_to_string(inet_netmask(inet_from_string('2001:db8:2::1/64'))) AS netmask,
+       inet_to_string(inet_hostmask(inet_from_string('2001:db8:2::1/64'))) AS hostmask;
+SELECT inet_to_string(inet_broadcast(inet_from_string('2001:db8:2::1/64'))) AS broadcast,
+       cidr_to_string(inet_network(inet_from_string('2001:db8:2::1/64'))) AS network;
+SELECT inet_host(inet_from_string('2001:db8:2::1/64')) AS host,
+       inet_text(inet_from_string('2001:db8:2::1/64')) AS txt,
+       inet_abbrev(inet_from_string('2001:db8:2::1/64')) AS abbrev;
+SELECT inet_to_string(inet_set_masklen(inet_from_string('2001:db8:2::1'), 64)) AS v,
+       cidr_to_string(cidr_set_masklen(cidr_from_string('2001:db8:2::/48'), 32)) AS c;
+SELECT cidr_abbrev(cidr_from_string('2001:db8:2::/48')) AS abbrev;
+
+--echo # IPv4 with every netmask still decodes as IPv4
+CREATE TABLE masks (m INT PRIMARY KEY);
+INSERT INTO masks VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),
+  (13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25),(26),(27),
+  (28),(29),(30),(31),(32);
+SELECT COUNT(*) AS ipv4_inet_ok FROM masks
+WHERE inet_family(inet_from_string(CONCAT('10.2.10.2/', m))) = 4
+  AND inet_masklen(inet_from_string(CONCAT('10.2.10.2/', m))) = m;
+SELECT COUNT(*) AS ipv4_cidr_ok FROM masks
+WHERE cidr_to_string(cidr_from_string(CONCAT('0.0.0.0/', m))) = CONCAT('0.0.0.0/', m);
+
+--echo # IPv6 with every netmask from 0 to 128 keeps its family
+CREATE TABLE masks6 (m INT PRIMARY KEY);
+INSERT INTO masks6 SELECT m FROM masks;
+INSERT INTO masks6 SELECT m + 33 FROM masks;
+INSERT INTO masks6 SELECT m + 66 FROM masks;
+INSERT INTO masks6 SELECT m + 99 FROM masks WHERE m + 99 <= 128;
+SELECT COUNT(*) AS ipv6_mask_count FROM masks6;
+SELECT COUNT(*) AS ipv6_inet_ok FROM masks6
+WHERE inet_family(inet_from_string(CONCAT('2001:db8:2::1/', m))) = 6
+  AND inet_masklen(inet_from_string(CONCAT('2001:db8:2::1/', m))) = m;
+DROP TABLE masks, masks6;
+
+--echo # Containment across both families
+SELECT inet_contains(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8:2::1')) AS a,
+       inet_contained_by(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8::/32')) AS b,
+       inet_contains_or_equals(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8:2::/48')) AS c,
+       inet_contained_by_or_equals(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8:2::/48')) AS d,
+       inet_overlaps(inet_from_string('2001:db8:2::/48'), inet_from_string('2001:db8::/32')) AS e;
+SELECT inet_contains(inet_from_string('184.13.1.32/27'), inet_from_string('2001:db8:2::1')) AS v4_contains_v6,
+       inet_overlaps(inet_from_string('0.0.0.0/0'), inet_from_string('2001:db8:2::/48')) AS v4_overlaps_v6;
+
+--echo # Stored values, comparison, GROUP BY, DISTINCT and an index
+CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT,
+                ip INET,
+                net CIDR,
+                KEY ip_idx (ip));
+INSERT INTO t (ip, net) VALUES
+  ('2001:db8:2::1', '2001:db8:2::/48'),
+  ('2001:db8:2::1', '2001:db8:2::/48'),
+  ('2001:db8:a::1', '2001:db8:a::/48'),
+  ('2001:db8:1::1', '2001:db8:1::/48'),
+  ('184.13.1.32', '184.13.1.32/27'),
+  ('10.0.0.1/8', '10.0.0.0/8');
+SELECT id, ip, net, inet_family(ip) AS fam FROM t ORDER BY id;
+SELECT ip FROM t ORDER BY ip, id;
+SELECT ip, COUNT(*) AS n FROM t GROUP BY ip ORDER BY ip;
+SELECT DISTINCT net FROM t ORDER BY net;
+SELECT id FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('2001:db8:2::1') ORDER BY id;
+SELECT id FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('184.13.1.32') ORDER BY id;
+SELECT inet_compare(inet_from_string('184.13.1.32'), inet_from_string('2001:db8:2::1')) AS v4_vs_v6,
+       inet_compare(inet_from_string('2001:db8:2::1'), inet_from_string('2001:db8:1::1')) AS v6_vs_v6;
+DROP TABLE t;
+
+UNINSTALL EXTENSION vsql_network_address;
