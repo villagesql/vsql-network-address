@@ -46,8 +46,9 @@ Each type provides:
   - Formatting: `inet_abbrev()`, `cidr_abbrev()`
 
 **Internal Storage:**
-- IPv4Network: 7 bytes (4-byte address + 1-byte netmask + 1-byte family + 1-byte flags)
+- INET and CIDR values are always 19 bytes. Byte 17 tells the layouts apart.
 - IPv6Network: 19 bytes (16-byte address + 1-byte netmask + 1-byte family + 1-byte flags)
+- IPv4Network: 7 bytes (4-byte address + 1-byte netmask + 1-byte family + 1-byte flags), zero-padded to 19 bytes
 - MacAddr: 6 bytes
 - MacAddr8: 8 bytes
 

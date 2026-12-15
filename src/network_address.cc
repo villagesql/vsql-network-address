@@ -16,6 +16,7 @@
 
 #include <villagesql/vsql.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <cstddef>
@@ -326,6 +327,16 @@ bool MarkInvalid(size_t *length) {
 
 } // namespace
 
+// INET and CIDR are fixed at sizeof(IPv6Network) bytes, so an IPv4 value is
+// written at the start of a zeroed buffer of that size. The caller's buffer
+// must hold sizeof(IPv6Network) bytes.
+static void store_ipv4(unsigned char *buffer, const IPv4Network &net,
+                       size_t *length) {
+  memset(buffer, 0, sizeof(IPv6Network));
+  memcpy(buffer, &net, sizeof(IPv4Network));
+  *length = sizeof(IPv6Network);
+}
+
 bool encode_cidr_impl(unsigned char *buffer, size_t buffer_size, const char *from, size_t from_len, size_t *length);
 
 bool encode_cidr(unsigned char *buffer, size_t buffer_size, const char *from, size_t from_len, size_t *length) {
@@ -342,7 +353,7 @@ bool encode_cidr(unsigned char *buffer, size_t buffer_size, const char *from, si
 }
 
 bool encode_cidr_impl(unsigned char *buffer, size_t buffer_size, const char *from, size_t from_len, size_t *length) {
-  if (buffer_size < sizeof(IPv4Network) || nullptr == buffer) {
+  if (buffer_size < sizeof(IPv6Network) || nullptr == buffer) {
     return true;
   }
 
@@ -370,8 +381,7 @@ bool encode_cidr_impl(unsigned char *buffer, size_t buffer_size, const char *fro
       return MarkInvalid(length); // Invalid network address for CIDR
     }
 
-    memcpy(buffer, &net4, sizeof(IPv4Network));
-    *length = sizeof(IPv4Network);
+    store_ipv4(buffer, net4, length);
     return false;
   }
 
@@ -403,21 +413,24 @@ bool encode_cidr_impl(unsigned char *buffer, size_t buffer_size, const char *fro
   return MarkInvalid(length); // Invalid address format
 }
 
-// The value's length picks the layout: encode_cidr and encode_inet write
-// exactly sizeof(IPv4Network) or sizeof(IPv6Network) bytes, and the server
-// hands that length back (cmp_cidr and hash_cidr rely on it too). The family
-// byte is only a check. Testing buffer[5] alone is wrong: in an IPv6 value it
-// is the sixth address byte, so 2001:db8:2::1 would pass as IPv4.
+// Values are sizeof(IPv6Network) bytes, with IPv4 zero-padded (store_ipv4).
+// Byte 17 picks the layout: it is the IPv6 family byte, and zero padding in
+// an IPv4 value. Testing buffer[5] alone is wrong: in an IPv6 value it is the
+// sixth address byte, so 2001:db8:2::1 would pass as IPv4. Unpadded
+// sizeof(IPv4Network)-byte IPv4 values, stored by servers that did not
+// enforce the fixed length, are still read.
 static inline uint8_t get_address_family(const unsigned char *buffer,
                                          size_t buffer_size) {
   if (buffer == nullptr) {
     return 0;
   }
+  if (buffer_size == sizeof(IPv6Network)) {
+    if (buffer[17] == AF_INET6_VAL) return AF_INET6_VAL;
+    if (buffer[17] == 0 && buffer[5] == AF_INET_VAL) return AF_INET_VAL;
+    return 0;
+  }
   if (buffer_size == sizeof(IPv4Network) && buffer[5] == AF_INET_VAL) {
     return AF_INET_VAL;
-  }
-  if (buffer_size == sizeof(IPv6Network) && buffer[17] == AF_INET6_VAL) {
-    return AF_INET6_VAL;
   }
   return 0;
 }
@@ -470,7 +483,7 @@ bool encode_inet(unsigned char *buffer, size_t buffer_size, const char *from, si
 }
 
 bool encode_inet_impl(unsigned char *buffer, size_t buffer_size, const char *from, size_t from_len, size_t *length) {
-  if (buffer_size < sizeof(IPv4Network) || nullptr == buffer) {
+  if (buffer_size < sizeof(IPv6Network) || nullptr == buffer) {
     return true;
   }
 
@@ -499,8 +512,7 @@ bool encode_inet_impl(unsigned char *buffer, size_t buffer_size, const char *fro
     net4.family = AF_INET_VAL;
     net4.flags = ADDR_FLAG_INET;
 
-    memcpy(buffer, &net4, sizeof(IPv4Network));
-    *length = sizeof(IPv4Network);
+    store_ipv4(buffer, net4, length);
     return false;
   }
 
@@ -674,14 +686,14 @@ bool decode_macaddr8(const unsigned char *buffer, size_t buffer_size, char *to, 
 // Comparison functions for each type
 
 int cmp_cidr(const unsigned char *data1, size_t len1, const unsigned char *data2, size_t len2) {
-  // Both CIDR values should be the same size (IPv4Network or IPv6Network)
-  if (len1 != len2) {
-    // Different sizes mean different address families
-    // IPv4 (7 bytes) sorts before IPv6 (19 bytes) per PostgreSQL spec
-    return (len1 < len2) ? -1 : 1;
+  const uint8_t family1 = get_address_family(data1, len1);
+  const uint8_t family2 = get_address_family(data2, len2);
+  if (family1 != 0 && family2 != 0 && family1 != family2) {
+    // IPv4 sorts before IPv6 per PostgreSQL spec
+    return (family1 == AF_INET_VAL) ? -1 : 1;
   }
 
-  if (len1 == sizeof(IPv4Network)) {
+  if (family1 == AF_INET_VAL && family2 == AF_INET_VAL) {
     // Compare IPv4 networks
     IPv4Network net1, net2;
     memcpy(&net1, data1, sizeof(IPv4Network));
@@ -698,7 +710,7 @@ int cmp_cidr(const unsigned char *data1, size_t len1, const unsigned char *data2
     }
 
     return 0; // Equal
-  } else if (len1 == sizeof(IPv6Network)) {
+  } else if (family1 == AF_INET6_VAL && family2 == AF_INET6_VAL) {
     // Compare IPv6 networks
     IPv6Network net1, net2;
     memcpy(&net1, data1, sizeof(IPv6Network));
@@ -719,9 +731,10 @@ int cmp_cidr(const unsigned char *data1, size_t len1, const unsigned char *data2
   }
 
   // Fallback to binary comparison
-  int result = memcmp(data1, data2, len1);
-  if (result == 0) return 0;
-  return (result < 0) ? -1 : 1;
+  int result = memcmp(data1, data2, std::min(len1, len2));
+  if (result != 0) return (result < 0) ? -1 : 1;
+  if (len1 == len2) return 0;
+  return (len1 < len2) ? -1 : 1;
 }
 
 int cmp_inet(const unsigned char *data1, size_t len1, const unsigned char *data2, size_t len2) {
@@ -775,21 +788,22 @@ static size_t hash_combine(size_t seed, size_t v) {
 }
 
 size_t hash_cidr(const unsigned char *data, size_t len) {
-  if (len == sizeof(IPv4Network)) {
+  const uint8_t family = get_address_family(data, len);
+  if (family == AF_INET_VAL) {
     IPv4Network net;
     memcpy(&net, data, sizeof(IPv4Network));
     size_t h = std::hash<uint32_t>{}(net.address);
     return hash_combine(h, std::hash<uint8_t>{}(net.netmask));
-  } else if (len == sizeof(IPv6Network)) {
+  } else if (family == AF_INET6_VAL) {
     IPv6Network net;
     memcpy(&net, data, sizeof(IPv6Network));
     size_t h = std::hash<std::string_view>{}(std::string_view(
         reinterpret_cast<const char *>(net.address), sizeof(net.address)));
     return hash_combine(h, std::hash<uint8_t>{}(net.netmask));
   }
-  // Unrecognized length: every persisted_length(19) value should match one of
-  // the two branches above, so this is unreachable in practice. Hash the
-  // whole span rather than crash.
+  // Unrecognized value: every stored value should match one of the two
+  // branches above, so this is unreachable in practice. Hash the whole span
+  // rather than crash.
   return std::hash<std::string_view>{}(
       std::string_view(reinterpret_cast<const char *>(data), len));
 }
@@ -1013,8 +1027,7 @@ bool inet_netmask(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_INET;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
@@ -1061,8 +1074,7 @@ bool inet_hostmask(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_INET;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
@@ -1110,8 +1122,7 @@ bool inet_broadcast(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_INET;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
@@ -1164,8 +1175,7 @@ bool inet_network(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_CIDR;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
@@ -1350,8 +1360,7 @@ bool inet_set_masklen(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_INET;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
@@ -1409,8 +1418,7 @@ bool cidr_set_masklen(const unsigned char *buffer, size_t buffer_size,
     result.family = AF_INET_VAL;
     result.flags = ADDR_FLAG_CIDR;
 
-    memcpy(result_buffer, &result, sizeof(IPv4Network));
-    *result_length = sizeof(IPv4Network);
+    store_ipv4(result_buffer, result, result_length);
     return false;  // Success
 
   } else if (family == AF_INET6_VAL && buffer_size >= sizeof(IPv6Network)) {
