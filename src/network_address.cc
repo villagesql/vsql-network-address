@@ -328,12 +328,13 @@ bool MarkInvalid(size_t *length) {
 } // namespace
 
 // INET and CIDR are fixed at sizeof(IPv6Network) bytes, so an IPv4 value is
-// written at the start of a zeroed buffer of that size. The caller's buffer
-// must hold sizeof(IPv6Network) bytes.
+// written at the start of a zeroed buffer of that size. Only the meaningful
+// bytes are copied, so the struct's padding byte never reaches storage. The
+// caller's buffer must hold sizeof(IPv6Network) bytes.
 static void store_ipv4(unsigned char *buffer, const IPv4Network &net,
                        size_t *length) {
   memset(buffer, 0, sizeof(IPv6Network));
-  memcpy(buffer, &net, sizeof(IPv4Network));
+  memcpy(buffer, &net, offsetof(IPv4Network, flags) + sizeof(net.flags));
   *length = sizeof(IPv6Network);
 }
 

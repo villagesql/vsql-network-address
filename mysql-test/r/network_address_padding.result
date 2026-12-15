@@ -1,0 +1,83 @@
+INSTALL EXTENSION vsql_network_address;
+CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT,
+src VARCHAR(16),
+ip INET,
+net CIDR,
+KEY ip_idx (ip),
+KEY net_idx (net));
+# Parsed from strings
+INSERT INTO t (src, ip, net) VALUES
+('string', '10.0.0.1/8',          '10.0.0.0/8'),
+('string', '255.0.0.0',           '10.0.0.0/8'),
+('string', '0.255.255.255',       '10.0.0.0/8'),
+('string', '10.255.255.255/8',    '10.0.0.0/8'),
+('string', '2001:db8:2::1',       '2001:db8:2::/48'),
+('string', '2001:db8:2::1/48',    '2001:db8:2::/48');
+# Built by functions that return INET or CIDR
+INSERT INTO t (src, ip, net)
+SELECT 'set_masklen', inet_set_masklen(inet_from_string('10.0.0.1'), 8),
+inet_network(inet_from_string('10.0.0.1/8'));
+INSERT INTO t (src, ip, net)
+SELECT 'netmask', inet_netmask(inet_from_string('10.0.0.1/8')),
+cidr_set_masklen(cidr_from_string('10.0.0.0/16'), 8);
+INSERT INTO t (src, ip, net)
+SELECT 'hostmask', inet_hostmask(inet_from_string('10.0.0.1/8')),
+inet_network(inet_from_string('10.1.2.3/8'));
+INSERT INTO t (src, ip, net)
+SELECT 'broadcast', inet_broadcast(inet_from_string('10.0.0.1/8')),
+inet_network(inet_from_string('2001:db8:2::1/48'));
+INSERT INTO t (src, ip, net)
+SELECT 'set_masklen6', inet_set_masklen(inet_from_string('2001:db8:2::1'), 48),
+cidr_set_masklen(cidr_from_string('2001:db8:2::/64'), 48);
+SELECT src, ip, net FROM t ORDER BY id;
+src	ip	net
+string	10.0.0.1/8	10.0.0.0/8
+string	255.0.0.0	10.0.0.0/8
+string	0.255.255.255	10.0.0.0/8
+string	10.255.255.255/8	10.0.0.0/8
+string	2001:0db8:0002:0000:0000:0000:0000:0001	2001:0db8:0002:0000:0000:0000:0000:0000/48
+string	2001:0db8:0002:0000:0000:0000:0000:0001/48	2001:0db8:0002:0000:0000:0000:0000:0000/48
+set_masklen	10.0.0.1/8	10.0.0.0/8
+netmask	255.0.0.0	10.0.0.0/8
+hostmask	0.255.255.255	10.0.0.0/8
+broadcast	10.255.255.255/8	2001:0db8:0002:0000:0000:0000:0000:0000/48
+set_masklen6	2001:0db8:0002:0000:0000:0000:0000:0001/48	2001:0db8:0002:0000:0000:0000:0000:0000/48
+# Each computed value groups with its parsed twin, IPv4 before IPv6
+SELECT ip, COUNT(*) AS n FROM t GROUP BY ip ORDER BY ip;
+ip	n
+0.255.255.255	2
+10.0.0.1/8	2
+10.255.255.255/8	2
+255.0.0.0	2
+2001:0db8:0002:0000:0000:0000:0000:0001/48	2
+2001:0db8:0002:0000:0000:0000:0000:0001	1
+SELECT net, COUNT(*) AS n FROM t GROUP BY net ORDER BY net;
+net	n
+10.0.0.0/8	7
+2001:0db8:0002:0000:0000:0000:0000:0000/48	4
+SELECT COUNT(DISTINCT ip) AS ips, COUNT(DISTINCT net) AS nets FROM t;
+ips	nets
+6	2
+# Index lookups find parsed and computed rows alike
+SELECT src FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('10.0.0.1/8') ORDER BY id;
+src
+string
+set_masklen
+SELECT src FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('2001:db8:2::1/48') ORDER BY id;
+src
+string
+set_masklen6
+SELECT COUNT(*) AS n FROM t FORCE INDEX (net_idx) WHERE net = cidr_from_string('10.0.0.0/8');
+n
+7
+# Stored values keep their family
+SELECT DISTINCT inet_text(ip) AS ip, inet_family(ip) AS fam FROM t ORDER BY fam, ip;
+ip	fam
+0.255.255.255/32	4
+10.0.0.1/8	4
+10.255.255.255/8	4
+255.0.0.0/32	4
+2001:0db8:0002:0000:0000:0000:0000:0001/128	6
+2001:0db8:0002:0000:0000:0000:0000:0001/48	6
+DROP TABLE t;
+UNINSTALL EXTENSION vsql_network_address;
