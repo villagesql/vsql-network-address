@@ -1,0 +1,73 @@
+# Setup: Copy VEB to veb_dir if VSQL_NETWORK_ADDRESS_VEB is set, then install extension
+--let $veb_dest = `SELECT CONCAT(@@veb_dir, '/vsql_network_address.veb')`
+if ($VSQL_NETWORK_ADDRESS_VEB) {
+  --error 0,1
+  --remove_file $veb_dest
+  --copy_file $VSQL_NETWORK_ADDRESS_VEB $veb_dest
+}
+INSTALL EXTENSION vsql_network_address;
+
+########################################################################
+#
+# Test: network_address_padding
+# Purpose: INET and CIDR are fixed at 19 bytes, so IPv4 values are stored
+#          zero-padded to that length. The server rejects an encoded value
+#          of any other length, so each successful insert below shows the
+#          value was 19 bytes. IPv4 values built by functions that return
+#          INET or CIDR must store and group exactly like the same values
+#          parsed from strings, next to IPv6 values in the same columns.
+# User Type: Database User (storing computed network addresses)
+#
+########################################################################
+
+CREATE TABLE t (id INT PRIMARY KEY AUTO_INCREMENT,
+                src VARCHAR(16),
+                ip INET,
+                net CIDR,
+                KEY ip_idx (ip),
+                KEY net_idx (net));
+
+--echo # Parsed from strings
+INSERT INTO t (src, ip, net) VALUES
+('string', '10.0.0.1/8',          '10.0.0.0/8'),
+('string', '255.0.0.0',           '10.0.0.0/8'),
+('string', '0.255.255.255',       '10.0.0.0/8'),
+('string', '10.255.255.255/8',    '10.0.0.0/8'),
+('string', '2001:db8:2::1',       '2001:db8:2::/48'),
+('string', '2001:db8:2::1/48',    '2001:db8:2::/48');
+
+--echo # Built by functions that return INET or CIDR
+INSERT INTO t (src, ip, net)
+SELECT 'set_masklen', inet_set_masklen(inet_from_string('10.0.0.1'), 8),
+       inet_network(inet_from_string('10.0.0.1/8'));
+INSERT INTO t (src, ip, net)
+SELECT 'netmask', inet_netmask(inet_from_string('10.0.0.1/8')),
+       cidr_set_masklen(cidr_from_string('10.0.0.0/16'), 8);
+INSERT INTO t (src, ip, net)
+SELECT 'hostmask', inet_hostmask(inet_from_string('10.0.0.1/8')),
+       inet_network(inet_from_string('10.1.2.3/8'));
+INSERT INTO t (src, ip, net)
+SELECT 'broadcast', inet_broadcast(inet_from_string('10.0.0.1/8')),
+       inet_network(inet_from_string('2001:db8:2::1/48'));
+INSERT INTO t (src, ip, net)
+SELECT 'set_masklen6', inet_set_masklen(inet_from_string('2001:db8:2::1'), 48),
+       cidr_set_masklen(cidr_from_string('2001:db8:2::/64'), 48);
+
+SELECT src, ip, net FROM t ORDER BY id;
+
+--echo # Each computed value groups with its parsed twin, IPv4 before IPv6
+SELECT ip, COUNT(*) AS n FROM t GROUP BY ip ORDER BY ip;
+SELECT net, COUNT(*) AS n FROM t GROUP BY net ORDER BY net;
+SELECT COUNT(DISTINCT ip) AS ips, COUNT(DISTINCT net) AS nets FROM t;
+
+--echo # Index lookups find parsed and computed rows alike
+SELECT src FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('10.0.0.1/8') ORDER BY id;
+SELECT src FROM t FORCE INDEX (ip_idx) WHERE ip = inet_from_string('2001:db8:2::1/48') ORDER BY id;
+SELECT COUNT(*) AS n FROM t FORCE INDEX (net_idx) WHERE net = cidr_from_string('10.0.0.0/8');
+
+--echo # Stored values keep their family
+SELECT DISTINCT inet_text(ip) AS ip, inet_family(ip) AS fam FROM t ORDER BY fam, ip;
+
+DROP TABLE t;
+
+UNINSTALL EXTENSION vsql_network_address;
