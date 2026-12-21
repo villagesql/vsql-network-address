@@ -1,0 +1,27 @@
+{
+  "name": "vsql_network_address",
+  "label": "vsql_network_address",
+  "version": "0.0.10",
+  "description": "Network address types (INET, CIDR, MACADDR, MACADDR8) for VillageSQL",
+  "maturity": "stable",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cmake",
+  "abi_status": "stable",
+  "build_packages": {
+    "apt": [
+      "libssl-dev"
+    ],
+    "brew": [
+      "openssl@3"
+    ]
+  },
+  "runtime_packages": {
+    "apt": [
+      "libssl3t64"
+    ],
+    "brew": [
+      "openssl@3"
+    ]
+  }
+}
